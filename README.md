@@ -8,8 +8,18 @@ This is one real run on our own Directus 12.0.2, with seven faults planted on pu
 
 ## Run it
 
+On macOS and Linux, in bash or zsh. The first line waits while you paste the token and press Enter, and shows nothing:
+
 ```
-DIRECTUS_TOKEN=<admin token> node check.mjs https://cms.example.com
+read -rs DIRECTUS_TOKEN && export DIRECTUS_TOKEN
+node check.mjs https://cms.example.com
+```
+
+On Windows, in PowerShell 7:
+
+```
+$env:DIRECTUS_TOKEN = Read-Host "Admin token" -MaskInput
+node check.mjs https://cms.example.com
 ```
 
 That is the whole install: one file, Node 22.13 or newer, no npm packages, for Directus 11 and newer. The report lands in `directus-report.md`. It exits 0 with no findings, 1 with findings, 2 when it could not run, and 3 when it found nothing but could not read every part. Optional words after the address:
@@ -21,7 +31,7 @@ That is the whole install: one file, Node 22.13 or newer, no npm packages, for D
 | `json=<file>` | the findings as JSON, for scripts |
 | `rate-probe` | 120 quick requests to `/server/ping`, only if the server does not report its rate limit |
 
-The token comes from the environment only, so it never lands in your shell history or in the report. A login token is the best choice: it runs out on its own (`ACCESS_TOKEN_TTL`, https://directus.com/docs/configuration/security-limits).
+Entered like this, the token never lands in your shell history, and the check never writes it into the report. Typed in front of the command (`DIRECTUS_TOKEN=... node check.mjs`) it works too, but then most shells keep it in their history. A login token is the best choice: it runs out on its own (`ACCESS_TOKEN_TTL`, https://directus.com/docs/configuration/security-limits).
 
 ## What it checks
 

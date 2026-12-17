@@ -3,7 +3,7 @@
 // It sends only GET and HEAD requests to the instance and writes one plain page for the owner.
 //
 // usage:  DIRECTUS_TOKEN=<admin token> node check.mjs <instance url> [backup=<file.db>] [out=<report.md>] [json=<findings.json>] [rate-probe]
-//   The token is read from the environment only, so it never lands in your shell history or in the report.
+//   The token is read from the environment only and never written into the report. The README shows how to set it without leaving it in your shell history.
 //   backup=      a SQLite backup file of the same instance; it is copied into a scratch folder, opened there and counted.
 //   rate-probe   also sends 120 quick GET requests to /server/ping to see whether the rate limiter answers 429.
 // exit 0: no findings · exit 1: findings · exit 2: the check could not run · exit 3: no findings, but a part could not be read (see Not checked)
