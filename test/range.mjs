@@ -1,7 +1,7 @@
 // range.mjs: the advisory matcher against ranges the Directus repository really writes, beside ranges it must refuse to guess,
 // then the live count for each test bed version from the Directus repository's advisories.
 // usage: node test/range.mjs
-import { affected } from '../check.mjs';
+import { affected, repositoryAdvisories } from '../check.mjs';
 
 const cases = [
   // [version, vulnerable_version_range, patched_versions, expected]
@@ -13,6 +13,13 @@ const cases = [
   ['12.7.0', '>10.8.0', '11.9.3', false], ['11.9.0', '>10.8.0', '11.9.3', true], ['12.7.0', '>=11.0.0', '11.3.0', false],
   // a fix backported to an older major line
   ['10.13.5', '< 11.1.0', '10.13.4, 11.1.0', false], ['11.0.5', '< 11.1.0', '10.13.4, 11.1.0', true],
+  // one upper end per release line (GHSA-cff8-x7jv-4fm8 and GHSA-vw58-ph65-6rxp as published), then the same range with no fix named
+  ['11.0.1', '<=10.13.2,<=11.0.2', '10.13.3,11.1.0', true], ['11.0.1', '< 10.13.2, < 11.1.0', '10.13.2, 11.1.0', true],
+  ['10.13.1', '<=10.13.2,<=11.0.2', '10.13.3,11.1.0', true], ['10.13.3', '<=10.13.2,<=11.0.2', '10.13.3,11.1.0', false],
+  ['9.26.0', '< 10.13.2, < 11.1.0', '', true], ['10.13.5', '< 10.13.2, < 11.1.0', '', false], ['11.0.1', '< 10.13.2, < 11.1.0', '', true],
+  ['11.1.0', '< 10.13.2, < 11.1.0', '', false], ['12.0.2', '< 10.13.2, < 11.1.0', '', false],
+  // a lower and an upper end stay one span
+  ['10.9.0', '>= 11.0.0, < 11.1.0', '', false], ['11.0.1', '>= 11.0.0, < 11.1.0', '', true], ['11.1.0', '>= 11.0.0, < 11.1.0', '', false],
   // a lower end we cannot read: the fix still settles versions above it (GHSA-7wq3-jr35-275c as published)
   ['12.0.2', '>=9.0.0-alpha.4', '11.5.0', false],
   // must come back null (unreadable), never true or false
@@ -25,11 +32,9 @@ for (const [v, r, p, want] of cases) {
   console.log(`${got === want ? 'PASS' : 'FAIL'}  affected(${v}, "${r}", fixed "${p}") expected ${want}, got ${got}`);
 }
 
-const res = await fetch('https://api.github.com/repos/directus/directus/security-advisories?per_page=100', { headers: { accept: 'application/vnd.github+json' } });
 // GitHub answers 60 unsigned requests an hour per address; past that the live read is skipped, the cases above still count.
-const got = await res.json().catch(() => null);
-const list = Array.isArray(got) ? got : [];
-console.log(`\nlive read ${new Date().toISOString()}: status ${res.status}, ${Array.isArray(got) ? `${list.length} advisories in the Directus repository` : `no list (${got?.message || 'not JSON'}), live part skipped`}`);
+const { list, cut } = await repositoryAdvisories().catch(e => ({ list: [], cut: `${e.message}, live part skipped` }));
+console.log(`\nlive read ${new Date().toISOString()}: ${list.length} advisories in the Directus repository${cut ? ` (${cut})` : ', read to the end of the list'}`);
 for (const v of ['12.0.2', '12.7.0']) {
   const hits = new Set(), unread = [];
   for (const a of list) {

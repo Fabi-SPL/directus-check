@@ -70,20 +70,24 @@ function cmpVer(a, b) {
   return 0;
 }
 // GitHub writes ranges like "< 12.1.0" or ">= 11.6.0, < 12.7.0", alternatives joined by "||".
+// "< 10.13.2, < 11.1.0" is one upper end per release line, not a span: the end in the version's own major line counts, else any of them.
 // true: the version is inside; false: outside; null: a part we cannot read, so we never guess.
 export function inRange(version, range) {
   const alts = String(range || '').split('||').map(s => s.trim()).filter(Boolean);
   if (!alts.length) return null;
+  const major = version.split('.')[0];
   let any = false;
   for (const alt of alts) {
-    let all = true;
+    const parts = [];
     for (const part of alt.split(',').map(s => s.trim()).filter(Boolean)) {
       const m = /^(<=|>=|<|>|=)?\s*v?(\d+(?:\.\d+){0,2})$/.exec(part);
       if (!m) return null;
       const c = cmpVer(version, m[2]), op = m[1] || '=';
-      if (!({ '<': c < 0, '<=': c <= 0, '>': c > 0, '>=': c >= 0, '=': c === 0 })[op]) all = false;
+      parts.push({ upper: op[0] === '<', own: m[2].split('.')[0] === major,
+        holds: { '<': c < 0, '<=': c <= 0, '>': c > 0, '>=': c >= 0, '=': c === 0 }[op] });
     }
-    if (all) any = true;
+    const own = parts.filter(p => p.own);
+    if (parts.length > 1 && parts.every(p => p.upper) ? (own.length ? own : parts).some(p => p.holds) : parts.every(p => p.holds)) any = true;
   }
   return any;
 }
@@ -94,6 +98,23 @@ export function affected(version, range, patched) {
   const major = version.split('.')[0];
   if (fixes.length && (cmpVer(version, fixes[fixes.length - 1]) >= 0 || fixes.some(p => p.split('.')[0] === major && cmpVer(version, p) >= 0))) return false;
   return inRange(version, range);
+}
+
+// GitHub hands out at most 100 advisories a page and names the next page in its Link header. Every page is read. When a later
+// page is refused, the advisories read so far still count and "cut" says why the list stops there. A page on another host is not followed.
+export async function repositoryAdvisories() {
+  const list = [], home = new URL(GITHUB).origin;
+  let next = `${GITHUB}/repos/directus/directus/security-advisories?per_page=100`;
+  for (let page = 1; next; page += 1) {
+    try {
+      if (page > 20 || new URL(next).origin !== home) throw new Error('the next page is not one this check follows');
+      const r = await fetch(next, { headers: { accept: 'application/vnd.github+json' } });
+      if (!r.ok) throw new Error(`status ${r.status}`);
+      list.push(...await r.json());
+      next = /<([^>]+)>;\s*rel="next"/.exec(r.headers.get('link') || '')?.[1];
+    } catch (e) { if (page === 1) throw e; return { list, cut: e.message }; }
+  }
+  return { list, cut: '' };
 }
 
 export async function runCheck({ url, token, backup, rateProbe }) {
@@ -125,6 +146,7 @@ export async function runCheck({ url, token, backup, rateProbe }) {
   // Two sources, merged by GHSA id. Directus publishes its advisories in its own GitHub repository first;
   // on 16 December 2026 OSV and GitHub's global database listed 1 advisory for 12.0.2 where the repository listed 32 (test/range.mjs).
   const byId = new Map(), answered = [];
+  let whole = false; // the repository's list was read to its end and every range in it was understood
   const add = row => { const had = byId.get(row.id); if (!had || RANK[row.sev] > RANK[had.sev]) byId.set(row.id, { ...had, ...row, fixed: row.fixed || had?.fixed || '' }); };
   try {
     const r = await fetch(`${OSV}/v1/query`, { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -142,10 +164,9 @@ export async function runCheck({ url, token, backup, rateProbe }) {
     answered.push('the OSV database');
   } catch (e) { notChecked.push(`Security advisories: the OSV database did not answer (${e.message}).`); }
   try {
-    const r = await fetch(`${GITHUB}/repos/directus/directus/security-advisories?per_page=100`, { headers: { accept: 'application/vnd.github+json' } });
-    if (!r.ok) throw new Error(`status ${r.status}`);
+    const { list, cut } = await repositoryAdvisories();
     const unread = [];
-    for (const a of await r.json()) {
+    for (const a of list) {
       if (a.state !== 'published' || a.withdrawn_at) continue;
       for (const v of a.vulnerabilities || []) {
         if (String(v.package?.name).toLowerCase() !== 'directus' || v.package?.ecosystem !== 'npm') continue;
@@ -157,12 +178,14 @@ export async function runCheck({ url, token, backup, rateProbe }) {
       }
     }
     if (unread.length) notChecked.push(`Security advisories: we could not read the version range of ${unread.join(', ')}; read them yourself.`);
+    if (cut) notChecked.push(`Security advisories: GitHub gave the first ${list.length} and then stopped (${cut}), so the ones after those are missing here. It allows 60 unsigned requests an hour.`);
+    whole = !cut && !unread.length;
     answered.push('the Directus repository on GitHub');
   } catch (e) { notChecked.push(`Security advisories: GitHub did not answer (${e.message}); it allows 60 unsigned requests an hour.`); }
   const rows = [...byId.values()].map(r => ({ ...r, label: word(r.label) })).sort((a, b) => (WORD[b.label] || RANK[b.sev]) - (WORD[a.label] || RANK[a.sev]) || a.id.localeCompare(b.id));
   const advisories = rows.map(r => `${r.id} (${r.label}${r.fixed ? `, fixed in ${r.fixed}` : ''}): ${r.summary.replace(/\.$/, '')}. ${r.link}`);
   const tally = Object.entries(rows.reduce((n, r) => ({ ...n, [r.label]: (n[r.label] || 0) + 1 }), {})).map(([l, n]) => `${n} ${l}`).join(', ');
-  if (rows.length === 0 && answered.length) fine.push(`Directus ${version}: no published security advisory affects it (read from ${answered.join(' and ')}, npm package directus).`);
+  if (rows.length === 0 && whole) fine.push(`Directus ${version}: no published security advisory affects it (read from ${answered.join(' and ')}, npm package directus).`);
   else if (rows.length) {
     const target = rows.map(r => r.fixed).filter(Boolean).sort(cmpVer).pop();
     findings.push({ id: 'VERSION_ADVISORIES', level: rows[0].sev,
@@ -278,7 +301,7 @@ export async function runCheck({ url, token, backup, rateProbe }) {
     findings.push(...b.findings); fine.push(...b.fine); notChecked.push(...b.notChecked);
   } else notChecked.push('Backup: no backup file was given. Run again with backup=<file> to restore one into a scratch copy and compare row counts.');
 
-  return { url, version, checkedAt: new Date().toISOString(), findings, fine, notChecked, advisories, partial: !policies || refused.length > 0 };
+  return { url, version, checkedAt: new Date().toISOString(), findings, fine, notChecked, advisories, partial: !policies || refused.length > 0 || !whole || answered.length < 2 };
 }
 
 async function checkBackup(read, file) {

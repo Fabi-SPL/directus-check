@@ -45,11 +45,11 @@ Entered like this, the token never lands in your shell history, and the check ne
 
 Every request to your instance goes through one function that refuses anything but GET and HEAD before the request leaves the script. We tested that three ways on our own Directus (`test/readonly.mjs`): the function refuses a POST before any network traffic, a recording proxy in front of the instance logs every method the check sends, and every row of the database is fingerprinted before and after a full run. A planted copy of the check that sends one PATCH fails the same test.
 
-The two requests that leave for somewhere else are the advisory lookups at api.osv.dev, which carries the package name and the version, and at api.github.com, which carries nothing about you. GitHub answers 60 such requests an hour per address; past that, the advisories land under Not checked.
+The only requests that leave for somewhere else are the advisory lookups at api.osv.dev, which carries the package name and the version, and at api.github.com, one for each 100 advisories, which carry nothing about you. GitHub answers 60 such requests an hour per address; past that, the advisories land under Not checked and the report does not call the version clean.
 
 ## Test it yourself
 
-`test/plants.mjs` sets up our own Directus on SQLite (`npm install directus sqlite3` in a bed folder), runs the check on a clean instance, then plants an open public role, a broken backup and an old version, and compares the findings it expected with the ones printed. `test/readonly.mjs` runs the read-only proof above. `test/refused.mjs` serves one planted fault through a small local stand-in that refuses the reads the way a real server can (403, 429, 503, no route, a proxy page) and checks that no run calls the site clean. `test/range.mjs` runs the advisory matcher on ranges as Directus writes them, beside ranges it must refuse to read.
+`test/plants.mjs` sets up our own Directus on SQLite (`npm install directus sqlite3` in a bed folder), runs the check on a clean instance, then plants an open public role, a broken backup and an old version, and compares the findings it expected with the ones printed. `test/readonly.mjs` runs the read-only proof above. `test/refused.mjs` serves one planted fault through a small local stand-in that refuses the reads the way a real server can (403, 429, 503, no route, a proxy page) and checks that no run calls the site clean. `test/range.mjs` runs the advisory matcher on ranges as Directus writes them, beside ranges it must refuse to read. `test/advisories.mjs` plays GitHub's list in pages, refused, broken off or unreadable, and checks that every page is read and that no version is called clean on part of a list.
 
 ## Sources
 
