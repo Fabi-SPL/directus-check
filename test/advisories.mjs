@@ -33,6 +33,7 @@ const srv = createServer((req, res) => {
     asked.push(second ? 'page 2' : 'page 1');
     const next = { link: `<http://${req.headers.host}${u.pathname}?per_page=100&after=abc>; rel="next"` };
     if (shape === 'one') return send(200, [hit]);
+    if (shape === 'lines') return send(200, [advisory(HIT, '< 11.9.0, < 12.8.0', '11.9.0, 12.8.0')]);
     if (shape === 'refused') return send(403, { message: 'API rate limit exceeded' });
     if (shape === 'unreadable') return send(200, [advisory('GHSA-odd', 'all versions', '')]);
     if (shape === 'away') return send(200, OLD, { link: `<http://127.0.0.1:${elsewhere.address().port}/x?after=abc>; rel="next"` });
@@ -62,6 +63,7 @@ const CLEAN = 'no published security advisory affects it', PART = '**No findings
 // [label, GitHub's shape, OSV, exit, requests GitHub must see, words the report must hold, words it must not hold]
 const cases = [
   ['control: one page, one advisory that affects 12.7.0', 'one', 'up', 1, 'page 1', [HIT, '1 published security advisory'], [CLEAN, 'could not read']],
+  ['a fix in two release lines: the one above 12.7.0 is named', 'lines', 'up', 1, 'page 1', ['fixed in 12.8.0', 'Update Directus to 12.8.0 or newer'], ['11.9.0']],
   ['control: two pages, none affects it', 'none', 'up', 0, 'page 1, page 2', [CLEAN, '**No findings.**'], [HIT]],
   ['two pages, the one that affects it is number 101', 'two', 'up', 1, 'page 1, page 2', [HIT, '1 published security advisory'], [CLEAN]],
   ['page 2 is refused', 'cut', 'up', 3, 'page 1, page 2', [PART, 'GitHub gave the first 100 and then stopped (status 403)'], [CLEAN, '**No findings.**']],

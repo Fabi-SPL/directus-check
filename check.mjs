@@ -173,7 +173,8 @@ export async function runCheck({ url, token, backup, rateProbe }) {
         const hit = affected(version, v.vulnerable_version_range, v.patched_versions);
         if (hit === null) { unread.push(`${a.ghsa_id} (${v.vulnerable_version_range})`); continue; }
         if (hit) add({ id: a.ghsa_id, sev: LEVEL[String(a.severity).toLowerCase()] || 'medium', label: String(a.severity || 'severity not given').toLowerCase(),
-          fixed: String(v.patched_versions || '').split(',').map(s => s.trim()).filter(Boolean).sort(cmpVer).shift() || '',
+          // "10.13.2, 11.1.0" names one fix per release line; the first one above the installed version is the one to take.
+          fixed: String(v.patched_versions || '').split(',').map(s => s.trim().replace(/^\D+/, '')).filter(s => s && cmpVer(s, version) > 0).sort(cmpVer).shift() || '',
           summary: (a.summary || '').trim(), link: a.html_url });
       }
     }
