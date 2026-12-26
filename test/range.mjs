@@ -1,7 +1,7 @@
 // range.mjs: the advisory matcher against ranges the Directus repository really writes, beside ranges it must refuse to guess,
 // then the live count for each test bed version from the Directus repository's advisories.
 // usage: node test/range.mjs
-import { affected, repositoryAdvisories } from '../check.mjs';
+import { affected, isDirectus, repositoryAdvisories } from '../check.mjs';
 
 const cases = [
   // [version, vulnerable_version_range, patched_versions, expected]
@@ -32,20 +32,30 @@ for (const [v, r, p, want] of cases) {
   console.log(`${got === want ? 'PASS' : 'FAIL'}  affected(${v}, "${r}", fixed "${p}") expected ${want}, got ${got}`);
 }
 
+// Which package an advisory means, as Directus's own 91 advisories name it, beside names that are not Directus or that nobody can place.
+for (const [type, name, want] of [['npm', 'directus', true], ['npm', 'Directus', true], ['', 'directus', true], ['', 'Directus', true], ['npm', 'directus/directus', true],
+  ['npm', '@directus/storage-driver-s3', false], ['npm', '@directus/api', false], ['pip', 'directus', null], ['npm', 'directus-extension-x', null], ['npm', '', null]]) {
+  const got = isDirectus({ ecosystem: type, name });
+  if (got !== want) bad += 1;
+  console.log(`${got === want ? 'PASS' : 'FAIL'}  isDirectus("${type}", "${name}") expected ${want}, got ${got}`);
+}
+
 // GitHub answers 60 unsigned requests an hour per address; past that the live read is skipped, the cases above still count.
 const { list, cut } = await repositoryAdvisories().catch(e => ({ list: [], cut: `${e.message}, live part skipped` }));
 console.log(`\nlive read ${new Date().toISOString()}: ${list.length} advisories in the Directus repository${cut ? ` (${cut})` : ', read to the end of the list'}`);
-for (const v of ['12.0.2', '12.7.0']) {
-  const hits = new Set(), unread = [];
+for (const v of ['11.16.1', '12.0.2', '12.7.0']) {
+  const hits = new Set(), unread = [], other = [];
   for (const a of list) {
     if (a.state !== 'published' || a.withdrawn_at) continue;
     for (const x of a.vulnerabilities || []) {
-      if (String(x.package?.name).toLowerCase() !== 'directus' || x.package?.ecosystem !== 'npm') continue;
+      const ours = isDirectus(x.package);
+      if (ours === null) other.push(a.ghsa_id);
+      if (!ours) continue;
       const h = affected(v, x.vulnerable_version_range, x.patched_versions);
       if (h === null) unread.push(`${a.ghsa_id} "${x.vulnerable_version_range}"`); else if (h) hits.add(`${a.ghsa_id}:${a.severity}`);
     }
   }
-  console.log(`${v}: ${hits.size} advisories affect it${unread.length ? `; unreadable ranges: ${unread.join(', ')}` : ''}`);
+  console.log(`${v}: ${hits.size} advisories affect it${unread.length ? `; unreadable ranges: ${unread.join(', ')}` : ''}${other.length ? `; package unclear: ${other.join(', ')}` : ''}`);
   console.log(`  ${[...hits].join(' ')}`);
 }
 console.log(bad ? `\n${bad} FAIL` : '\nALL PASS');

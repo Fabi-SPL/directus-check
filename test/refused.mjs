@@ -15,7 +15,9 @@ const PERM = [
   { collection: 'directus_users', action: 'read', permissions: null, fields: ['*'] },
 ];
 const no = (code, message) => [code, { errors: [{ message }] }];
-function answer(shape, p, q, auth) {
+function answer(named, p, q, auth) {
+  const open = named.endsWith('open'), shape = open ? named.slice(0, -4) : named;
+  if (open && p === '/files') return [200, { data: [{ id: 'f1' }] }];
   if (p === '/server/info') return [200, { data: { version: shape === 'v10' ? '10.13.1' : '12.7.0', rateLimit: { points: 50, duration: 1 } } }];
   if (p === '/server/ping') return [200, 'pong'];
   if (p === '/access' || p === '/policies') {
@@ -40,7 +42,7 @@ const srv = createServer((req, res) => {
   const send = ([code, body]) => { res.writeHead(code, { 'content-type': typeof body === 'string' ? 'text/html' : 'application/json' }); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
   if (u.pathname === '/v1/query') return send([200, { vulns: [] }]);
   if (u.pathname.startsWith('/repos/')) return send([200, []]);
-  const m = /^\/(v12|v10|editor|busy|down|proxy)(\/.*)$/.exec(u.pathname);
+  const m = /^\/(v12|v10open|v10|editoropen|editor|busy|down|proxy)(\/.*)$/.exec(u.pathname);
   if (!m) return send(no(404, 'no shape'));
   send(answer(m[1], m[2], u.search, !!req.headers.authorization));
 });
@@ -66,6 +68,11 @@ function judge(kind, r) {
     if (r.code !== 1) why.push(`exit ${r.code}, expected 1`);
     for (const w of FOUND) if (!r.report.includes(w)) why.push(`missing "${w}"`);
     if (r.report.includes('could not read')) why.push('says a part could not be read');
+  } else if (kind === 'open') {
+    if (r.code !== 1) why.push(`exit ${r.code}, expected 1`);
+    if (!r.report.includes('## Soon: Anyone on the internet can read the file list')) why.push('the open file list is no finding');
+    if (!r.report.includes('**1 finding**, 0 of them urgent. Part of the check could not read its answer')) why.push('the headline does not count it and say a part went unread');
+    if (!/Public role/.test(r.report.split('## Not checked')[1] || '')) why.push('the public role is not under Not checked');
   } else {
     if (r.code !== 3) why.push(`exit ${r.code}, expected 3`);
     for (const w of CLEAN_WORDS) if (r.report.includes(w)) why.push(`calls it clean: "${w}"`);
@@ -88,6 +95,8 @@ const cases = [
   ['503 on /access and /policies (server failing)', CHECK, 'down', 'refused'],
   ['200 with a proxy page instead of JSON', CHECK, 'proxy', 'refused'],
   ['Directus 10.13.1 (no /access, no /policies)', CHECK, 'v10', 'v10'],
+  ['403 on /access and /policies, and strangers get the file list', CHECK, 'editoropen', 'open'],
+  ['Directus 10.13.1, and strangers get the file list', CHECK, 'v10open', 'open'],
   ['control from a folder named a#b', join(hash, 'check.mjs'), 'v12', 'found'],
   ['control through a linked folder', join(link, 'check.mjs'), 'v12', 'found'],
 ];
@@ -98,7 +107,7 @@ for (const [label, script, shape, kind] of cases) {
   const r = await run(script, shape, `case-${n}`);
   const why = judge(kind, r);
   if (why.length) fails += 1;
-  console.log(`\n## ${n}. ${label}\nexpected: ${kind === 'found' ? 'exit 1, both public faults and the admin found' : 'exit 3, nothing called clean, the unread part under Not checked'}\nprinted:  exit ${r.code} · ${r.said || '(nothing)'}${r.err ? ` · stderr: ${r.err.slice(0, 160)}` : ''}\nverdict:  ${why.length ? `FAIL (${why.join('; ')})` : 'PASS'}`);
+  console.log(`\n## ${n}. ${label}\nexpected: ${kind === 'found' ? 'exit 1, both public faults and the admin found' : kind === 'open' ? 'exit 1, the open file list found, the unread part under Not checked' : 'exit 3, nothing called clean, the unread part under Not checked'}\nprinted:  exit ${r.code} · ${r.said || '(nothing)'}${r.err ? ` · stderr: ${r.err.slice(0, 160)}` : ''}\nverdict:  ${why.length ? `FAIL (${why.join('; ')})` : 'PASS'}`);
 }
 srv.close();
 rmSync(tmp, { recursive: true, force: true });

@@ -40,7 +40,9 @@ export async function instanceRequest(base, path, { method = 'GET', token, heade
   if (!path.startsWith('/')) throw new Error(`REFUSED ${path}: not a path on the instance`);
   const h = { ...headers };
   if (token) h.Authorization = `Bearer ${token}`;
-  const res = await fetch(base + path, { method, headers: h, redirect: 'manual' });
+  let res;
+  try { res = await fetch(base + path, { method, headers: h, redirect: 'manual' }); }
+  catch (e) { throw new Error(`nothing answered at ${base} (${e.cause?.code || e.cause?.message || e.message}). Is the address right, and is the server up?`); }
   let body = null;
   if (method === 'GET') { const t = await res.text(); try { body = JSON.parse(t); } catch { body = t; } }
   return { status: res.status, headers: res.headers, body };
@@ -100,6 +102,15 @@ export function affected(version, range, patched) {
   return inRange(version, range);
 }
 
+// Directus fills in the package of an advisory by hand. On 26 December 2026 its 91 advisories named "directus" (some with a capital D)
+// or once "directus/directus", and left the package type empty twice. @directus/... are packages of their own with their own numbers.
+// true: the Directus package; false: another one; null: nobody can tell, so the report says so.
+export function isDirectus(pkg) {
+  const name = String(pkg?.name || '').trim().toLowerCase(), type = String(pkg?.ecosystem || '').trim().toLowerCase();
+  if (name === 'directus' || name === 'directus/directus') return ['npm', ''].includes(type) ? true : null;
+  return name.startsWith('@') ? false : null;
+}
+
 // GitHub hands out at most 100 advisories a page and names the next page in its Link header. Every page is read. When a later
 // page is refused, the advisories read so far still count and "cut" says why the list stops there. A page on another host is not followed.
 export async function repositoryAdvisories() {
@@ -115,6 +126,24 @@ export async function repositoryAdvisories() {
     } catch (e) { if (page === 1) throw e; return { list, cut: e.message }; }
   }
   return { list, cut: '' };
+}
+
+// Why /server/info named no version, in the words of the one cause we can see. Only the last line is about rights.
+// Directus answers 401 to a token that ran out and 403 to one it cannot read (https://directus.com/docs/guides/connect/errors).
+function whyNoVersion(url, info) {
+  const s = info.status, code = info.body?.errors?.[0]?.extensions?.code;
+  if (s >= 300 && s < 400) {
+    const named = info.headers.get('location');
+    let to = ''; try { to = named ? new URL(named, `${url}/server/info`).href : ''; } catch {}
+    return /\/server\/info$/.test(to) ? `${url} sends visitors on to ${to.slice(0, -'/server/info'.length)} (status ${s}). If that is your Directus too, run the check again with that address.`
+      : `${url} sends every request on to another page (status ${s}${to ? `, ${new URL(to).origin}` : ''}), so something stands in front of Directus, a login page for example. Run the check from where Directus answers directly.`;
+  }
+  if (code === 'TOKEN_EXPIRED') return `the token has run out (status ${s}). Sign in again, take the new token and run the check again. A login token lasts 15 minutes unless ACCESS_TOKEN_TTL says otherwise.`;
+  if (s === 401 || code === 'INVALID_TOKEN') return `the server refused the token (status ${s}${code ? `, ${code}` : ''}). Copy it again, or take a new one, and run the check again.`;
+  if (s === 429) return `the server asked us to slow down (status 429). Wait a minute and run the check again.`;
+  if (s >= 500) return `the server did not answer properly (status ${s}). Try again when it is up.`;
+  if (!info.body || typeof info.body !== 'object' || (!info.body.data && !info.body.errors)) return `${url} does not answer like Directus (status ${s}, and no Directus data at /server/info). Give the address Directus itself runs under, without /admin.`;
+  return `/server/info gave no version (status ${s}): this token has no admin rights. The check needs an admin token on Directus 11 or newer (${DOCS.server}).`;
 }
 
 export async function runCheck({ url, token, backup, rateProbe }) {
@@ -141,7 +170,7 @@ export async function runCheck({ url, token, backup, rateProbe }) {
   if (!version) {
     const me = await get('/users/me?fields=role.admin_access');
     if (me.status === 200 && me.body?.data?.role?.admin_access === true) throw new Error(`this Directus names its version to no one, not even to this admin token, as Directus 10.0 to 10.12 do. It is older than Directus 11, which this check reads. Update it first (${DOCS.upgrading}).`);
-    throw new Error(`/server/info gave no version (status ${info.status}): this token has no admin rights. The check needs an admin token on Directus 11 or newer (${DOCS.server}).`);
+    throw new Error(whyNoVersion(url, info));
   }
   // Two sources, merged by GHSA id. Directus publishes its advisories in its own GitHub repository first;
   // on 16 December 2026 OSV and GitHub's global database listed 1 advisory for 12.0.2 where the repository listed 32 (test/range.mjs).
@@ -165,11 +194,13 @@ export async function runCheck({ url, token, backup, rateProbe }) {
   } catch (e) { notChecked.push(`Security advisories: the OSV database did not answer (${e.message}).`); }
   try {
     const { list, cut } = await repositoryAdvisories();
-    const unread = [];
+    const unread = [], other = new Set();
     for (const a of list) {
       if (a.state !== 'published' || a.withdrawn_at) continue;
       for (const v of a.vulnerabilities || []) {
-        if (String(v.package?.name).toLowerCase() !== 'directus' || v.package?.ecosystem !== 'npm') continue;
+        const ours = isDirectus(v.package);
+        if (ours === null) other.add(`${a.ghsa_id} (${[v.package?.ecosystem, v.package?.name].filter(Boolean).join(' ') || 'no package named'})`);
+        if (!ours) continue;
         const hit = affected(version, v.vulnerable_version_range, v.patched_versions);
         if (hit === null) { unread.push(`${a.ghsa_id} (${v.vulnerable_version_range})`); continue; }
         if (hit) add({ id: a.ghsa_id, sev: LEVEL[String(a.severity).toLowerCase()] || 'medium', label: String(a.severity || 'severity not given').toLowerCase(),
@@ -179,8 +210,9 @@ export async function runCheck({ url, token, backup, rateProbe }) {
       }
     }
     if (unread.length) notChecked.push(`Security advisories: we could not read the version range of ${unread.join(', ')}; read them yourself.`);
+    if (other.size) notChecked.push(`Security advisories: we could not tell which package ${[...other].join(', ')} means; read ${other.size === 1 ? 'it' : 'them'} yourself.`);
     if (cut) notChecked.push(`Security advisories: GitHub gave the first ${list.length} and then stopped (${cut}), so the ones after those are missing here. It allows 60 unsigned requests an hour.`);
-    whole = !cut && !unread.length;
+    whole = !cut && !unread.length && !other.size;
     answered.push('the Directus repository on GitHub');
   } catch (e) { notChecked.push(`Security advisories: GitHub did not answer (${e.message}); it allows 60 unsigned requests an hour.`); }
   const rows = [...byId.values()].map(r => ({ ...r, label: word(r.label) })).sort((a, b) => (WORD[b.label] || RANK[b.sev]) - (WORD[a.label] || RANK[a.sev]) || a.id.localeCompare(b.id));
@@ -238,6 +270,12 @@ export async function runCheck({ url, token, backup, rateProbe }) {
   }
   const filesOut = await instanceRequest(url, '/files?limit=1&fields=id');
   observed.push(`file list: ${filesOut.status === 200 ? 'readable without login' : `status ${filesOut.status}`}`);
+  // With the public permissions read, the finding above says it. Without them, what a stranger just got still counts.
+  if (!perms && filesOut.status === 200 && list(filesOut).length) findings.push({ id: 'PUBLIC_FILES', level: 'medium', collection: 'directus_files', action: 'read',
+    title: 'Anyone on the internet can read the file list',
+    why: 'We asked for it without a login and got an entry. We could not read the rule behind it, so this may be every file or only the ones meant for the public.',
+    todo: 'Open the address of your project with /files at the end in a private window. If it names a file that is not meant for everyone, limit what the public may read in directus_files to a folder that holds the public pictures.',
+    source: [DOCS.bestPractices, DOCS.filesAccess] });
   const oneFile = list(await get('/files?limit=1&fields=id'))[0];
   if (oneFile) {
     const a = await instanceRequest(url, `/assets/${oneFile.id}`, { method: 'HEAD' });
